@@ -20,3 +20,6 @@ r.csv
 
 # release bundles
 dist/
+
+# private material beside the work, never published
+PRIVATE/
