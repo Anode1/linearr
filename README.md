@@ -43,7 +43,7 @@ and two sums, fold each row into them, and divide at the end.
 
 No row is kept, which is where the memory bound comes from, and those five
 lines agree with this program on Anscombe's first set to every digit it prints.
-Three things turn them into the 160 of `c/regress.c`: `p` terms make the last
+Three things turn them into the 173 of `c/regress.c` (279 with blanks and comments): `p` terms make the last
 line a `p`x`p` solve instead of a division, a term the data cannot identify has
 to be pinned and reported rather than silently zeroed, and no value reaches a
 coefficient unchecked.
@@ -218,7 +218,7 @@ It fits well when:
   locked-down clinical or lab machine, a container you want under a megabyte, a
   build with no package manager;
 - the training file is much larger than the machine's memory, and you would
-  rather stream it once than hold a matrix of it (a 40 MB file and a 4 MB file
+  rather stream it once than hold a matrix of it (a 40 MB file and a 40 GB file
   fit in the same 3 MB; see [Scale](#scale));
 - a C or C++ codebase needs a fit without taking on GSL, LAPACK, or a build
   system to go with them;
@@ -228,9 +228,8 @@ It fits well when:
 - scoring is a pipeline stage: one row in, one line out, exit code and stderr
   behaving the way the rest of your shell does;
 - you are teaching what a least-squares fit actually is, and want the whole of
-  it readable in an afternoon (`regress.c` is about 160 lines of code, and
-  [What least squares is](#what-least-squares-is) has the five of them that are
-  the method).
+  it readable in an afternoon ([What least squares is](#what-least-squares-is)
+  has the five lines of `regress.c` that are the method).
 
 Reach for something else (or reach the author :) when you need regularization (ridge, lasso,
 elastic net), categorical encoding, imputation, cross-validation,
@@ -328,8 +327,8 @@ At 4.1 million rows a second, a billion rows is four minutes and ten trillion
 is 28 days; R stops at about 340 million because the frame runs out of memory,
 not the clock.
 
-![Peak memory against rows: linearr flat at 2.5 MB and 2.4 MB over a tenfold
-increase, R's frame rising from 126 MB to 937 MB](doc/img/memory-scaling.svg)
+![Peak memory against rows: linearr flat at 2.5 MB and 2.4 MB (8 terms, 50
+groups) over a tenfold increase, R's frame rising from 126 MB to 937 MB](doc/img/memory-scaling.svg)
 
 Read next in [`doc/BENCHMARKS.md`](doc/BENCHMARKS.md): the full extrapolation
 beside a streaming Python and R, and the machine every timing came from. A
