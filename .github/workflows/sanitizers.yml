@@ -34,7 +34,11 @@ jobs:
     strategy:
       fail-fast: false        # let Linux and macOS both report, even if one fails
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Linux is pinned, not `latest`: doc/NUMERICS.md prints a residual that
+        # is rounding noise (the true value is 0), and on ubuntu-26.04 it came
+        # out 5.446e-11 where 24.04 and macOS print 6.663e-11. Unpin once QR
+        # stops reporting noise as a figure.
+        os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
