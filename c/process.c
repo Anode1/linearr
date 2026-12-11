@@ -303,7 +303,7 @@ static int ensure_tables(void) {
         return fail("cannot find the trim table %s (leave --trim off if there "
                     "is none)", path);
     } else if (los_load_trims(path) != 0) {
-        /* Read BEFORE los_free, which clears it. */
+        /* Copied before los_free: los_error() points into los.c's own buffer. */
         char why[LINEARR_MAX_OUTPUT];
         (void)snprintf(why, sizeof why, "%s", los_error());
         los_free();
