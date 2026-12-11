@@ -1316,6 +1316,53 @@ static void test_los_tables(void) {
     los_free();                                  /* idempotent */
 }
 
+/* The schema is module state in los.c. One schema must leave nothing behind for
+ * the next: run a named-response layout and a positional one in both orders and
+ * require the same parse each time. */
+static void los_order_named(void) {
+    static const char *const header[] = { "g", "x1", "y", "x2" };
+    struct los_case c;
+    double y = 0.0;
+
+    CHECK(los_schema_set_response(header, 4, "y") == 0, "order: a named response is accepted");
+    CHECK(los_parse_training("G,1,10,2", &c, &y) == 0, "order: named layout parses");
+    CHECK(NEAR(y, 10.0) && NEAR(c.x[0], 1.0) && NEAR(c.x[1], 2.0),
+          "order: named layout reads the response from its own column");
+}
+
+static void los_order_positional(void) {
+    static const char *const names[] = { "p", "q" };
+    struct los_case c;
+    double y = 0.0;
+
+    CHECK(los_schema_set(names, 2) == 0, "order: a positional schema is accepted");
+    CHECK(los_parse_training("G,10,1,2", &c, &y) == 0, "order: positional layout parses");
+    CHECK(NEAR(y, 10.0) && NEAR(c.x[0], 1.0) && NEAR(c.x[1], 2.0),
+          "order: positional layout reads the response from field 2");
+}
+
+static void los_order_empty(void) {
+    struct los_case c;
+    double y = 0.0;
+
+    los_free();
+    CHECK(los_nvars() == 0 && los_var_name(0) == NULL && los_ngroups() == 0,
+          "order: los_free leaves no schema and no groups");
+    CHECK(streq(los_response_name(), "") && !los_has_trims(),
+          "order: los_free leaves no response name and no trims");
+    CHECK(los_parse_training("G,10,1,2", &c, &y) == -1, "order: nothing parses without a schema");
+}
+
+static void test_los_state_order(void) {
+    los_order_empty();
+    los_order_named();      los_order_positional();     /* one replaces the other */
+    los_order_empty();
+    los_order_positional(); los_order_named();
+    los_order_empty();
+    los_order_named();      los_order_empty();          /* and with a free between */
+    los_order_positional(); los_order_empty();
+}
+
 static void test_los_trims(void) {
     const struct los_model *m;
 
@@ -1522,6 +1569,7 @@ int main(int argc, char **argv) {
     test_los_round();
     test_los_schema();
     test_los_tables();
+    test_los_state_order();
     test_los_trims();
     test_los_case();
     test_los_predict();

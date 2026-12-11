@@ -35,17 +35,24 @@ static int refuse(const char *fmt, ...) {
     return -1;
 }
 
-static struct hash *models;
-static char         var_name[LOS_MAX_VARS][LOS_NAME_MAX];
-
-/* Where each column of a training row lives: response at field 1, terms after
- * it, unless --response names a column somewhere else. */
-static int          resp_field = 1;
-static int          term_field[LOS_MAX_VARS];
-static int          nvars;
-static long long ngroups;
-static int          have_trims;
-static char         response[LOS_NAME_MAX];
+/* The loaded table and its schema, in one struct, so los_free() resets all of
+ * it at once. The two error texts (reason above, parse_why below) stay outside:
+ * los_load() frees a half-loaded table before it returns -1, and its caller
+ * reads los_error() after that. */
+static struct {
+    struct hash *models;
+    char         var_name[LOS_MAX_VARS][LOS_NAME_MAX];
+    /* Where each column of a training row lives: response at field 1, terms
+     * after it, unless --response names a column somewhere else. Both are set
+     * by los_schema_set(), and the parsers return before reading them while
+     * nvars is 0, so their start value is never seen. */
+    int          resp_field;
+    int          term_field[LOS_MAX_VARS];
+    int          nvars;
+    long long    ngroups;
+    int          have_trims;
+    char         response[LOS_NAME_MAX];
+} S;
 
 static int ci_equal(const char *a, const char *b) {
     for (; *a && *b; a++, b++) {
@@ -81,10 +88,10 @@ int los_schema_set(const char *const *names, int n) {
     }
     /* Only when every name is good: a rejected header keeps the old schema. */
     for (i = 0; i < n; i++)
-        strcpy(var_name[i], names[i]);          /* length checked above */
-    nvars = n;
-    for (i = 0; i < n; i++) term_field[i] = i + 2;   /* the positional layout */
-    resp_field = 1;
+        strcpy(S.var_name[i], names[i]);          /* length checked above */
+    S.nvars = n;
+    for (i = 0; i < n; i++) S.term_field[i] = i + 2;   /* the positional layout */
+    S.resp_field = 1;
     debug("los: schema of %d terms", n);
     return 0;
 }
@@ -111,32 +118,32 @@ int los_schema_set_response(const char *const *header, int n,
         k++;
     }
     if (los_schema_set(names, k) != 0) return -1;
-    for (i = 0; i < k; i++) term_field[i] = field[i];
-    resp_field = r;
+    for (i = 0; i < k; i++) S.term_field[i] = field[i];
+    S.resp_field = r;
     debug("los: response is column %d, %d terms", r + 1, k);
     return 0;
 }
 
-int los_nvars(void) { return nvars; }
+int los_nvars(void) { return S.nvars; }
 
 const char *los_var_name(int i) {
-    return (i >= 0 && i < nvars) ? var_name[i] : NULL;
+    return (i >= 0 && i < S.nvars) ? S.var_name[i] : NULL;
 }
 
 int los_var_index(const char *name) {
     int i;
-    for (i = 0; i < nvars; i++)
-        if (ci_equal(var_name[i], name)) return i;
+    for (i = 0; i < S.nvars; i++)
+        if (ci_equal(S.var_name[i], name)) return i;
     return -1;
 }
 
-long long los_ngroups(void) { return ngroups; }
-int  los_has_trims(void) { return have_trims; }
-const char *los_response_name(void) { return response; }
+long long los_ngroups(void) { return S.ngroups; }
+int  los_has_trims(void) { return S.have_trims; }
+const char *los_response_name(void) { return S.response; }
 
 void los_set_response_name(const char *name) {
-    if (!name || strlen(name) >= sizeof response) { response[0] = '\0'; return; }
-    strcpy(response, name);                 /* checked on the line above */
+    if (!name || strlen(name) >= sizeof S.response) { S.response[0] = '\0'; return; }
+    strcpy(S.response, name);                 /* checked on the line above */
 }
 
 /* Powers of ten to 1e22 are exact as doubles; past that the fast path stops. */
@@ -231,7 +238,7 @@ static int load_coefficients(const char *path) {
     if (!fp) return refuse("cannot open %s", path);
 
     /* `# response: NAME`, among the leading comments, is what -t wrote. */
-    response[0] = '\0';
+    S.response[0] = '\0';
     while ((n = csv_next(fp, line, sizeof line)) == 2) {
         const char *p = line;
         while (*p == '#' || *p == ' ' || *p == '\t') p++;
@@ -287,7 +294,7 @@ static int load_coefficients(const char *path) {
         double v;
 
         if (n == 2) {
-            if (csv_comment_is_data_shaped(line, nvars + 2)) {
+            if (csv_comment_is_data_shaped(line, S.nvars + 2)) {
                 refuse("%s has a line beginning with '#' that has the shape of a "
                        "data row: a group code cannot start with '#', because "
                        "the line reads as a comment", path);
@@ -296,8 +303,8 @@ static int load_coefficients(const char *path) {
             continue;
         }
 
-        if (csv_split(line, field, CSV_MAX_FIELDS) != nvars + 2) {
-            refuse("%s row %lld does not have %d columns", path, rows + 1, nvars + 2);
+        if (csv_split(line, field, CSV_MAX_FIELDS) != S.nvars + 2) {
+            refuse("%s row %lld does not have %d columns", path, rows + 1, S.nvars + 2);
             goto cleanup;
         }
         if (copy_group(group, sizeof group, field[0]) != 0) {
@@ -306,7 +313,7 @@ static int load_coefficients(const char *path) {
             goto cleanup;
         }
         /* Two rows for one group: refused, not silently resolved. */
-        if (hash_get(models, group) != NULL) {
+        if (hash_get(S.models, group) != NULL) {
             refuse("%s names group '%s' twice", path, group);
             goto cleanup;
         }
@@ -319,17 +326,17 @@ static int load_coefficients(const char *path) {
                    path, group, field[1]);
             goto cleanup;
         }
-        for (i = 0; i < nvars; i++) {
+        for (i = 0; i < S.nvars; i++) {
             if (los_parse_number(field[i + 2], &v, NULL) != 0) {
                 free(m);
                 refuse("%s group %s: %s = '%s' is not a finite number",
-                       path, group, var_name[i], field[i + 2]);
+                       path, group, S.var_name[i], field[i + 2]);
                 goto cleanup;
             }
             m->b[i] = v;
         }
-        ngroups++;
-        free(hash_put(models, group, m));
+        S.ngroups++;
+        free(hash_put(S.models, group, m));
         rows++;
     }
     if (n < 0) {
@@ -351,7 +358,7 @@ int los_load_trims(const char *path) {
     double first;
     int    rc = -1, n;
 
-    if (!models)
+    if (!S.models)
         return refuse("there is no coefficient table to attach %s to", path);
 
     fp = fopen(path, "r");
@@ -370,8 +377,8 @@ int los_load_trims(const char *path) {
         goto cleanup;
     }
     if (csv_split(line, field, CSV_MAX_FIELDS) == 2 && los_parse_number(field[1], &first, NULL) == 0) {
-        struct los_model *m0 = hash_get(models, field[0]);
-        if (m0) { m0->trim_addition = first; have_trims = 1; }  /* data, not a header */
+        struct los_model *m0 = hash_get(S.models, field[0]);
+        if (m0) { m0->trim_addition = first; S.have_trims = 1; }  /* data, not a header */
         debug("los: %s has no header line; treating the first line as data", path);
     }
 
@@ -390,8 +397,8 @@ int los_load_trims(const char *path) {
             goto cleanup;
         }
         /* A trim for an unknown group: the trim table may be the wider one. */
-        m = hash_get(models, field[0]);
-        if (m) { m->trim_addition = v; have_trims = 1; }
+        m = hash_get(S.models, field[0]);
+        if (m) { m->trim_addition = v; S.have_trims = 1; }
     }
     if (n < 0) {
         refuse("%s %s", path, csv_line_error(n, sizeof line));
@@ -405,25 +412,24 @@ cleanup:
 
 int los_load(const char *coef_path) {
     los_free();
-    models = hash_create(GROUP_BUCKETS);
+    S.models = hash_create(GROUP_BUCKETS);
 
     if (load_coefficients(coef_path) != 0) { los_free(); return -1; }
     return 0;
 }
 
 const struct los_model *los_model_get(const char *group) {
-    return models ? (const struct los_model *)hash_get(models, group) : NULL;
+    return S.models ? (const struct los_model *)hash_get(S.models, group) : NULL;
 }
 
 void los_free(void) {
-    nvars = 0;
-    ngroups = 0;
-    have_trims = 0;
-    response[0] = '\0';
-    if (!models) return;
-    hash_call(models, free);                    /* the struct los_model per group */
-    hash_delete(models);                        /* keys + table                   */
-    models = NULL;
+    if (S.models) {
+        hash_call(S.models, free);              /* the struct los_model per group */
+        hash_delete(S.models);                  /* keys + table                   */
+    }
+    /* Back to the state the program starts in. A new field needs nothing here. */
+    memset(&S, 0, sizeof S);
+    S.models = NULL;                            /* a null pointer, said in C */
 }
 
 /* Both parsers split a private copy: csv_split works in place, the caller's
@@ -439,13 +445,13 @@ const char *los_parse_error(void) {
 static void field_label(char *out, size_t outsz, int idx, int xoff) {
     const char *name = "a column";
     if (idx == 0) name = "the group column";
-    else if (xoff == 2 && idx == resp_field)
-        name = response[0] ? response : "the value column";
+    else if (xoff == 2 && idx == S.resp_field)
+        name = S.response[0] ? S.response : "the value column";
     else {
         int t = -1, j;
-        if (xoff == 2) { for (j = 0; j < nvars; j++) if (term_field[j] == idx) t = j; }
+        if (xoff == 2) { for (j = 0; j < S.nvars; j++) if (S.term_field[j] == idx) t = j; }
         else           { t = idx - xoff; }
-        if (t >= 0 && t < nvars) name = var_name[t];
+        if (t >= 0 && t < S.nvars) name = S.var_name[t];
     }
     (void)snprintf(out, outsz, "%.*s", (int)outsz - 1, name);
 }
@@ -467,7 +473,7 @@ static int parse_row(const char *line, struct los_case *c, double *los,
     int   i, n;
 
     parse_why[0] = '\0';
-    if (nvars < 1) {
+    if (S.nvars < 1) {
         (void)snprintf(parse_why, sizeof parse_why,
                        "there is no schema yet: no header has been read");
         return -1;
@@ -481,7 +487,7 @@ static int parse_row(const char *line, struct los_case *c, double *los,
     strcpy(buf, line);                          /* checked on the line above */
 
     n = csv_split(buf, field, CSV_MAX_FIELDS);
-    if (n != nvars + xoff) {
+    if (n != S.nvars + xoff) {
         /* A wrong count is usually a separator, not a missing column. */
         if (n == 1 && (strchr(field[0], ';') || strchr(field[0], '\t')))
             (void)snprintf(parse_why, sizeof parse_why,
@@ -501,13 +507,13 @@ static int parse_row(const char *line, struct los_case *c, double *los,
                            "comma splits in two here, and one holding a line "
                            "break runs onto the next line: this reads plain "
                            "comma-separated fields, with no quoting",
-                           n, n == 1 ? "" : "s", nvars + xoff);
+                           n, n == 1 ? "" : "s", S.nvars + xoff);
         else
             (void)snprintf(parse_why, sizeof parse_why,
                            "it has %d field%s and the header names %d: a group, "
                            "%s, and %d term%s", n, n == 1 ? "" : "s",
-                           nvars + xoff, xoff == 2 ? "the value" : "no value",
-                           nvars, nvars == 1 ? "" : "s");
+                           S.nvars + xoff, xoff == 2 ? "the value" : "no value",
+                           S.nvars, S.nvars == 1 ? "" : "s");
         return -1;
     }
 
@@ -540,9 +546,9 @@ static int parse_row(const char *line, struct los_case *c, double *los,
                        shown, GROUP_MAX - 1);
         return -1;
     }
-    if (los && los_parse_number(field[resp_field], los, NULL) != 0) {
-        show_field(shown, sizeof shown, field[resp_field]);
-        field_label(lbl, sizeof lbl, resp_field, xoff);
+    if (los && los_parse_number(field[S.resp_field], los, NULL) != 0) {
+        show_field(shown, sizeof shown, field[S.resp_field]);
+        field_label(lbl, sizeof lbl, S.resp_field, xoff);
         (void)snprintf(parse_why, sizeof parse_why,
                        "%s is %s, which is not a number. This fits numbers "
                        "only: there is no imputation for an empty field and no "
@@ -550,8 +556,8 @@ static int parse_row(const char *line, struct los_case *c, double *los,
         return -1;
     }
 
-    for (i = 0; i < nvars; i++) {
-        int at = (xoff == 2) ? term_field[i] : i + xoff;
+    for (i = 0; i < S.nvars; i++) {
+        int at = (xoff == 2) ? S.term_field[i] : i + xoff;
         if (los_parse_number(field[at], &c->x[i], NULL) != 0) {
             show_field(shown, sizeof shown, field[at]);
             field_label(lbl, sizeof lbl, at, xoff);
@@ -599,11 +605,11 @@ int los_format_header(char *out, size_t outsz) {
     size_t used = 0;
     int    i;
 
-    if (nvars < 1 || outsz == 0) return -1;
+    if (S.nvars < 1 || outsz == 0) return -1;
     if (append_str(out, outsz, &used, "group,intercept") != 0) return -1;
-    for (i = 0; i < nvars; i++) {
+    for (i = 0; i < S.nvars; i++) {
         if (append_str(out, outsz, &used, ",") != 0) return -1;
-        if (append_str(out, outsz, &used, var_name[i]) != 0) return -1;
+        if (append_str(out, outsz, &used, S.var_name[i]) != 0) return -1;
     }
     return 0;
 }
@@ -613,10 +619,10 @@ int los_format_model(const char *group, const struct los_model *m,
     size_t used = 0;
     int    i;
 
-    if (nvars < 1 || outsz == 0) return -1;
+    if (S.nvars < 1 || outsz == 0) return -1;
     if (append_str(out, outsz, &used, group) != 0) return -1;
     if (append_num(out, outsz, &used, m->intercept) != 0) return -1;
-    for (i = 0; i < nvars; i++)
+    for (i = 0; i < S.nvars; i++)
         if (append_num(out, outsz, &used, m->b[i]) != 0) return -1;
     return 0;
 }
@@ -624,7 +630,7 @@ int los_format_model(const char *group, const struct los_model *m,
 double los_predict(const struct los_model *m, const struct los_case *c) {
     double y = m->intercept;
     int    i;
-    for (i = 0; i < nvars; i++) y += m->b[i] * c->x[i];
+    for (i = 0; i < S.nvars; i++) y += m->b[i] * c->x[i];
     return y;
 }
 
